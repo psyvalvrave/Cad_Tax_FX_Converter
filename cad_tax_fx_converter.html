@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bank of Canada FX Converter for T5008</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; max-width: 600px; margin: 40px auto; padding: 20px; background-color: #f4f7f6; }
+        .container { background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); border-top: 5px solid #208efb; }
+        h2 { color: #208efb; margin-top: 0; }
+        
+        #drop-zone { border: 2px dashed #208efb; border-radius: 8px; padding: 40px; text-align: center; color: #7f8c8d; cursor: pointer; transition: background 0.3s; margin-bottom: 10px; font-weight: bold; }
+        #drop-zone.dragover { background: #e6f3ff; border-color: #0056b3; }
+        
+        #help-text { text-align: center; font-size: 13px; margin-bottom: 20px; color: #7f8c8d; }
+        #help-text a { color: #208efb; text-decoration: none; font-weight: bold; }
+        #help-text a:hover { text-decoration: underline; }
+        
+        .hidden { display: none !important; }
+        
+        .input-group { margin-bottom: 20px; }
+        label { display: block; font-weight: bold; margin-bottom: 5px; color: #34495e; font-size: 14px; }
+        input[type="date"], input[type="number"] { width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; font-size: 16px; font-family: inherit; }
+        
+        .result-box { margin-top: 25px; padding: 20px; background: #f5f5f5; border: 1px solid #e0e0e0; border-radius: 8px; text-align: center; }
+        .result-val { font-size: 32px; font-weight: bold; color: #208efb; margin: 10px 0; }
+        .currency-label { font-size: 14px; color: #7f8c8d; margin-bottom: 15px; font-style: italic; text-align: center;}
+        
+        #date-warning { color: #e74c3c; font-size: 13px; font-weight: bold; display: none; margin-top: 5px; }
+        
+        button { width: 100%; padding: 12px; background-color: #208efb; color: white; border: none; cursor: pointer; font-size: 14px; font-weight: bold; border-radius: 8px; transition: background-color 0.2s ease; margin-top: 10px; }
+        button:hover { background-color: #0056b3; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>Cad Tax FX Converter</h2>
+    
+    <div id="drop-zone">Drag & Drop Bank of Canada JSON Here</div>
+    <div id="help-text">
+        Need a JSON file? Download it from the <a href="https://www.bankofcanada.ca/rates/exchange/daily-exchange-rates-lookup/" target="_blank">Bank of Canada</a>.
+    </div>
+    
+    <input type="file" id="file-input" class="hidden" accept=".json">
+
+    <div id="converter-ui" class="hidden">
+        <div id="currency-info" class="currency-label"></div>
+        
+        <div class="input-group">
+            <label for="date-picker">Transaction Date:</label>
+            <input type="date" id="date-picker">
+            <div id="date-warning">No rate published for this date (weekend/holiday). Please pick another day.</div>
+        </div>
+
+        <div class="input-group">
+            <label id="amount-label" for="foreign-amount">Amount in Foreign Currency:</label>
+            <input type="number" id="foreign-amount" placeholder="0.00" step="0.01">
+        </div>
+
+        <div class="result-box">
+            <div style="color: #34495e; font-size: 14px; font-weight: bold;">Calculated CAD (for T5008):</div>
+            <div id="cad-result" class="result-val">$0.00</div>
+            <div id="rate-used" style="font-size: 13px; color: #7f8c8d;">Rate: --</div>
+            <button id="copy-btn">Copy CAD Amount</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    const dropZone = document.getElementById('drop-zone');
+    const helpText = document.getElementById('help-text');
+    const fileInput = document.getElementById('file-input');
+    const converterUI = document.getElementById('converter-ui');
+    const datePickerInput = document.getElementById('date-picker');
+    const foreignInput = document.getElementById('foreign-amount');
+    const cadResult = document.getElementById('cad-result');
+    const currencyInfo = document.getElementById('currency-info');
+    const rateUsed = document.getElementById('rate-used');
+    const amountLabel = document.getElementById('amount-label');
+    const dateWarning = document.getElementById('date-warning');
+    const copyBtn = document.getElementById('copy-btn');
+
+    let rateMap = {}; 
+    let finalCadValue = "0.00";
+
+    // Drag and Drop Handlers
+    dropZone.onclick = () => fileInput.click();
+    dropZone.ondragover = (e) => { e.preventDefault(); dropZone.classList.add('dragover'); };
+    dropZone.ondragleave = () => dropZone.classList.remove('dragover');
+    dropZone.ondrop = (e) => {
+        e.preventDefault();
+        dropZone.classList.remove('dragover');
+        handleFile(e.dataTransfer.files[0]);
+    };
+    fileInput.onchange = (e) => handleFile(e.target.files[0]);
+
+    function handleFile(file) {
+        if (!file || file.type !== "application/json") {
+            alert("Please drop a valid JSON file.");
+            return;
+        }
+
+        const reader = new FileReader();
+        reader.onload = (e) => {
+            try {
+                const data = JSON.parse(e.target.result);
+                setupConverter(data);
+            } catch (err) {
+                alert("Error parsing JSON file. Make sure it's the correct format.");
+            }
+        };
+        reader.readAsText(file);
+    }
+
+    function setupConverter(data) {
+        const seriesKey = Object.keys(data.seriesDetail)[0];
+        const description = data.seriesDetail[seriesKey].label;
+        const fromCurrency = seriesKey.replace('FX', '').replace('CAD', '');
+        
+        rateMap = {};
+        let minDate = "9999-12-31";
+        let maxDate = "0000-01-01";
+
+        data.observations.forEach(obs => {
+            rateMap[obs.d] = parseFloat(obs[seriesKey].v);
+            if (obs.d < minDate) minDate = obs.d;
+            if (obs.d > maxDate) maxDate = obs.d;
+        });
+        
+        // Update UI Text
+        currencyInfo.innerText = `Detected: ${description}`;
+        amountLabel.innerText = `Amount in ${fromCurrency}:`;
+        
+        // Restrict the native date picker to the dates available in the file
+        datePickerInput.min = minDate;
+        datePickerInput.max = maxDate;
+        
+        // Hide drop zone and help text, show the UI
+        dropZone.classList.add('hidden');
+        helpText.classList.add('hidden');
+        converterUI.classList.remove('hidden');
+    }
+
+    function calculate() {
+        const selectedDate = datePickerInput.value;
+        const amount = parseFloat(foreignInput.value);
+        
+        if (!selectedDate) return;
+
+        const rate = rateMap[selectedDate];
+        
+        if (!rate) {
+            // Picked a weekend or holiday
+            dateWarning.style.display = "block";
+            cadResult.innerText = `$0.00`;
+            rateUsed.innerText = `Rate: --`;
+            finalCadValue = "0.00";
+            return;
+        }
+
+        // Valid date picked
+        dateWarning.style.display = "none";
+        
+        if (isNaN(amount)) {
+            cadResult.innerText = `$0.00`;
+            finalCadValue = "0.00";
+            return;
+        }
+
+        finalCadValue = (amount * rate).toFixed(2);
+        cadResult.innerText = `$${finalCadValue}`;
+        rateUsed.innerText = `Exchange Rate used for ${selectedDate}: ${rate}`;
+    }
+
+    // Copy to clipboard logic
+    copyBtn.onclick = () => {
+        navigator.clipboard.writeText(finalCadValue).then(() => {
+            const originalText = copyBtn.innerText;
+            copyBtn.innerText = "Copied!";
+            copyBtn.style.backgroundColor = "#27ae60"; 
+            setTimeout(() => {
+                copyBtn.innerText = originalText;
+                copyBtn.style.backgroundColor = "#208efb"; 
+            }, 2000);
+        });
+    };
+
+    datePickerInput.onchange = calculate;
+    foreignInput.oninput = calculate;
+</script>
+
+</body>
+</html>
